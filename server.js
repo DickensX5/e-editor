@@ -9,8 +9,7 @@ let child=null, cwd=null;
 const PKEY=crypto.randomBytes(16).toString('hex'), KEEP=path.join(ROOT,'.e');
 const stamp=f=>String(fs.statSync(f).mtimeMs), last=new Map();
 const keepPath=(kind,f)=>{const d=path.join(KEEP,kind);fs.mkdirSync(d,{recursive:true});return path.join(d,Date.now()+'__'+path.relative(ROOT,f).split(path.sep).join('__'))};
-const HOOK=`<script>for(const k of ['log','info','warn','error']){const o=console[k];console[k]=(...a)=>{o(...a);parent.postMessage(k+': '+a.map(String).join(' '),'*')}}
-addEventListener('error',e=>parent.postMessage('Error: '+e.message+' (line '+e.lineno+')','*'));addEventListener('unhandledrejection',e=>parent.postMessage('Rejected: '+e.reason,'*'))</script>`;
+const HOOK=`<script src="/preview/${PKEY}/__hook.js"></script>`;
 function safe(p){
   const full=path.resolve(ROOT,p||'');
   if(!full.startsWith(ROOT+path.sep)) throw Error('Path outside projects folder');
@@ -33,10 +32,10 @@ const exec=(cmd,args,opt={})=>new Promise(ok=>require('child_process').execFile(
 const body=r=>new Promise((ok,no)=>{const a=[];let n=0;r.on('data',c=>{n+=c.length;if(n>2e6){no(Error('File over 2 MB'));r.destroy();}else a.push(c)});r.on('end',()=>ok(Buffer.concat(a).toString()))});
 const kill=()=>{if(child){try{process.kill(-child.pid,'SIGKILL')}catch{}}};
 const TYPES={'.html':'text/html','.js':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png'};
-http.createServer(async(req,res)=>{
-  const hosts=[`127.0.0.1:${PORT}`,`localhost:${PORT}`];
-  const o=req.headers.origin;
-  if(req.url.startsWith('/preview/'+PKEY+'/')&&hosts.includes(req.headers.host)&&req.method==='GET'){
+// Preview runs on its own port: a different origin, so previewed code cannot read the editor token
+http.createServer((req,res)=>{
+  if(req.url.startsWith('/preview/'+PKEY+'/')&&[`127.0.0.1:${PORT+1}`,`localhost:${PORT+1}`].includes(req.headers.host)&&req.method==='GET'){
+    if(req.url==='/preview/'+PKEY+'/__hook.js'){res.writeHead(200,{'content-type':'text/javascript'});return res.end(fs.readFileSync(path.join(__dirname,'preview-hook.js')));}
     try{
       const f=safe(decodeURIComponent(req.url.split('?')[0].slice(('/preview/'+PKEY+'/').length)));
       const types={...TYPES,'.css':'text/css','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.mp4':'video/mp4','.mp3':'audio/mpeg'};
@@ -45,6 +44,11 @@ http.createServer(async(req,res)=>{
       res.writeHead(200,{'content-type':(types[path.extname(f)]||'application/octet-stream'),'access-control-allow-origin':'*','cache-control':'no-store'});return res.end(data);
     }catch{res.writeHead(404);return res.end('Not found');}
   }
+  res.writeHead(404);res.end('Not found');
+}).listen(PORT+1,'127.0.0.1');
+http.createServer(async(req,res)=>{
+  const hosts=[`127.0.0.1:${PORT}`,`localhost:${PORT}`];
+  const o=req.headers.origin;
   if(!hosts.includes(req.headers.host)||(o&&!hosts.includes(o.replace('http://','')))){res.writeHead(403);return res.end('Forbidden');}
   const u=new URL(req.url,'http://x');
   try{

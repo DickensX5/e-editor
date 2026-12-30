@@ -3,7 +3,7 @@ import {keymap} from '@codemirror/view';
 import {EditorState,Prec} from '@codemirror/state';
 import {indentWithTab,indentMore,undo,redo,cursorCharLeft,cursorCharRight,cursorLineUp,cursorLineDown,cursorLineStart,cursorLineEnd} from '@codemirror/commands';
 import {snippet,acceptCompletion} from '@codemirror/autocomplete';
-import {openSearchPanel} from '@codemirror/search';
+import {openSearchPanel,closeSearchPanel,searchPanelOpen} from '@codemirror/search';
 import {oneDark} from '@codemirror/theme-one-dark';
 import {html} from '@codemirror/lang-html';
 import {css} from '@codemirror/lang-css';
@@ -19,8 +19,8 @@ const el=(tag,text,click)=>{const e=document.createElement(tag);e.textContent=te
 let token=localStorage.getItem('token')||'', active=null, timer, previewKey='';
 const tabs=new Map(), opened=new Set();
 let proj=localStorage.getItem('proj')||'';
-function dialog(title,value){return new Promise(done=>{
-  const f=$('#dlg'),box=f.firstElementChild,input=value===undefined?null:el('input',''),ok=el('button','OK'),no=el('button','Cancel');
+function dialog(title,value,okText='OK',noText='Cancel'){return new Promise(done=>{
+  const f=$('#dlg'),box=f.firstElementChild,input=value===undefined?null:el('input',''),ok=el('button',okText),no=el('button',noText);
   const end=r=>{f.hidden=true;done(r);};no.type='button';no.onclick=()=>end(null);ok.className='go';
   if(input)input.value=value;
   box.replaceChildren(el('b',title),...(input?[input]:[]),ok,no);
@@ -28,7 +28,7 @@ function dialog(title,value){return new Promise(done=>{
 });}
 const ask=async(title,value='')=>(await dialog(title,value))||'';
 const yes=async title=>!!(await dialog(title));
-const P={newfile:'M6 3h8l5 5v13H6zM14 3v5h5M12.5 11v6M9.5 14h6',newdir:'M4 5h6l2 3h8v11H4zM12 11v6M9 14h6',import:'M12 3v12M7 10l5 5 5-5M4 20h16',rename:'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',trash:'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',close:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',play:'M7 4l13 8-13 8z',term:'M4 6l6 6-6 6M12 19h8',files:'M4 4h6l2 3h8v13H4z',search:'M11 4a7 7 0 100 14 7 7 0 000-14zm5 12l5 5',settings:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4',file:'M6 3h8l5 5v13H6zM14 3v5h5'};
+const P={reload:'M20 11a8 8 0 10-2 6M20 4v7h-7',dots:'M12 5h.01M12 12h.01M12 19h.01',newfile:'M6 3h8l5 5v13H6zM14 3v5h5M12.5 11v6M9.5 14h6',newdir:'M4 5h6l2 3h8v11H4zM12 11v6M9 14h6',import:'M12 3v12M7 10l5 5 5-5M4 20h16',rename:'M4 20l4-1L19 8l-3-3L5 16zM14 7l3 3',trash:'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',close:'M6 6l12 12M18 6L6 18',menu:'M3 6h18M3 12h18M3 18h18',play:'M7 4l13 8-13 8z',term:'M4 6l6 6-6 6M12 19h8',files:'M4 4h6l2 3h8v13H4z',search:'M11 4a7 7 0 100 14 7 7 0 000-14zm5 12l5 5',settings:'M4 7h10M18 7h2M4 17h2M10 17h10M16 5v4M8 15v4',file:'M6 3h8l5 5v13H6zM14 3v5h5'};
 const svg=n=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${P[n]}"/></svg>`;
 const img=(key,fallback='file')=>{const i=new Image();i.className='ic'+(key==='md'||key==='github'?' inv':'');i.alt='';i.src=`ic-${key}.svg`;i.onerror=()=>{const s=document.createElement('span');s.innerHTML=svg(fallback);i.replaceWith(s);};return i;};
 const fileIcon=n=>img({htm:'html',mjs:'js',cjs:'js'}[ext(n)]||ext(n));
@@ -84,7 +84,7 @@ function save(name){
 }
 function activate(name){
   if(active) tabs.get(active).state=view.state;
-  active=name;
+  active=name;store('last',name);
   view.setState(name?tabs.get(name).state:EditorState.create({extensions:[oneDark,EditorState.readOnly.of(true)]}));
   status(name||'No file open');position(view.state,name);renderTabs();
 }
@@ -120,7 +120,7 @@ async function refresh(){
   root.replaceChildren();$('#where').textContent=proj||'Projects';
   for(const id of ['newProj','impZip']) $('#'+id).hidden=!!proj;
   for(const id of ['newFile','newDir','impDir']) $('#'+id).hidden=!proj;
-  const fileRow=(path,label)=>{const b=el('button','',()=>guard(open)(path));b.append(fileIcon(path),label);b.oncontextmenu=e=>{e.preventDefault();fileSheet(path);};return b;};
+  const fileRow=(path,label)=>{const b=el('button','',()=>guard(open)(path));b.append(fileIcon(path),label);if(defaults[topOf(path)]===path)b.append(el('span','▶ default'));b.oncontextmenu=e=>{e.preventDefault();fileSheet(path);};return b;};
   const icon=()=>{const s=el('span','');s.innerHTML=svg('files');return s;};
   if(!proj){
     for(const n of all){
@@ -145,19 +145,37 @@ async function refresh(){
   }
 }
 $('#menu').onclick=()=>{$('#side').hidden=!$('#side').hidden;guard(refresh)();};
-async function preview(){
-  if(!active||ext(active)!=='html') return status('Open an .html file to preview');
-  await save(active);
-  previewKey=await (await api('/api/preview-key')).text();
-  $('#log').textContent='';$('#logBtn').textContent='Console';$('#preview').hidden=false;
-  $('#frame').src=`/preview/${previewKey}/${active.split('/').map(encodeURIComponent).join('/')}`;
+let defaults={};
+try{defaults=JSON.parse(localStorage.getItem('defaults'))||{}}catch{}
+const topOf=p=>p.includes('/')?p.split('/')[0]:'';
+const viewable=p=>/\.(html?|svg)$/i.test(p);
+async function toggleDefault(path){
+  const top=topOf(path);
+  if(defaults[top]===path) delete defaults[top]; else defaults[top]=path;
+  store('defaults',JSON.stringify(defaults));await refresh();
 }
+async function preview(){
+  const top=active?topOf(active):proj, all=await listAll();
+  // Open HTML/SVG wins, then the project default, then index.html
+  const target=[active,defaults[top],top?top+'/index.html':'index.html'].find(n=>n&&viewable(n)&&all.includes(n));
+  if(!target) return status('Hold an .html or .svg file and set it as default preview');
+  for(const n of tabs.keys()) await save(n);
+  previewKey=await (await api('/api/preview-key')).text();
+  $('#log').textContent='';$('#logBtn').classList.remove('new');$('#preview').hidden=false;
+  swapFrame(`http://${location.hostname}:${+location.port+1}/preview/${previewKey}/${target.split('/').map(encodeURIComponent).join('/')}`);
+}
+$('#ext').onclick=()=>window.open($('#frame').src,'_blank','noopener');
 $('#play').onclick=guard(preview);$('#reload').onclick=guard(preview);
-$('#close').onclick=()=>{$('#preview').hidden=true;$('#frame').src='about:blank';};
-addEventListener('message',e=>{if(e.source===$('#frame').contentWindow){const log=$('#log');log.textContent=(log.textContent+String(e.data).slice(0,2000)+'\n').slice(-20000);$('#logBtn').textContent='Console ●';}});
+$('#close').onclick=()=>{$('#preview').hidden=true;swapFrame('');};
+addEventListener('message',e=>{
+  if(e.source!==$('#frame').contentWindow||!e.data?.t) return;
+  const log=$('#log'),row=el('div',e.data.t+'\n');row.className=e.data.l;log.append(row);
+  while(log.childElementCount>300) log.firstChild.remove();
+  $('#logBtn').classList.add('new');
+});
 
-$('#logBtn').onclick=()=>{$('#console').hidden=!$('#console').hidden;$('#logBtn').textContent='Console';};
-$('#clear').onclick=()=>{$('#log').textContent='';$('#logBtn').textContent='Console';};
+$('#logBtn').onclick=()=>{$('#console').hidden=!$('#console').hidden;$('#logBtn').classList.remove('new');};
+$('#clear').onclick=()=>{$('#log').textContent='';$('#logBtn').classList.remove('new');};
 $('#editor').addEventListener('pointerdown',()=>$('#side').hidden=true);
 
 function sheet(title,items){
@@ -230,6 +248,7 @@ const folderSheet=dir=>sheet(base(dir),[
   ['files','Export ZIP',async()=>{for(const n of tabs.keys())await save(n);await download(q('zip',dir),base(dir)+'.zip');}],
   ['import','Import',()=>importSheet(dir)],['trash','Delete folder',()=>remove(dir)]]);
 const fileSheet=path=>sheet(base(path),[
+  ...(viewable(path)?[['play',defaults[topOf(path)]===path?'Remove default preview':'Set as default preview',()=>toggleDefault(path)]]:[]),
   ['rename','Rename file',()=>rename(path)],
   ['import','Export file',async()=>{if(tabs.has(path))await save(path);await download(q('file',path),base(path));}],
   ['trash','Delete file',()=>remove(path)]]);
@@ -325,5 +344,58 @@ $('#search').onclick=guard(async()=>{const s=await ask('Search all files for');i
 $('#stop').onclick=guard(()=>api('/api/stop'));
 $('#login').onsubmit=e=>{e.preventDefault();store('token',$('#tok').value.trim());location.reload();};
 if(!token) $('#login').hidden=false;
-else refresh().catch(e=>{if(e.message==='Wrong token')$('#login').hidden=false;status(e.message);});
+else restore();
 navigator.serviceWorker?.register('sw.js');
+
+// A new iframe each time: changing src would add history entries and break the back button
+function swapFrame(url){const old=$('#frame'),f=old.cloneNode();f.removeAttribute('src');if(url)f.src=url;old.replaceWith(f);}
+$('#dots').onclick=e=>{e.stopPropagation();$('#pmenu').hidden=!$('#pmenu').hidden;};
+addEventListener('click',()=>$('#pmenu').hidden=true);
+
+// Phone back button: close the top layer first, ask before leaving
+let leaving=false;
+const depth=()=>history.state?.d||0;
+function arm(){if(leaving)return;for(let d=depth();d<8;d++)history.pushState({d:d+1},'');}
+addEventListener('click',arm,true);
+const shown=id=>!$(id).hidden;
+function back(){
+  if(shown('#dlg')) $('#dlg').firstElementChild.lastElementChild.click();
+  else if(shown('#sheet')) $('#sheet').hidden=true;
+  else if(shown('#pmenu')) $('#pmenu').hidden=true;
+  else if(shown('#viewer')) $('#viewer button').click();
+  else if(shown('#preview')) shown('#console')?$('#console').hidden=true:$('#close').click();
+  else if(shown('#settings')) $('#settings').hidden=true;
+  else if(shown('#gh')){if(w.step){w.step--;guard(wizard)();}else $('#ghClose').click();}
+  else if(shown('#side')){if(proj)guard(goto)('');else $('#side').hidden=true;}
+  else if(searchPanelOpen(view.state)) closeSearchPanel(view);
+  else if(shown('#term')) $('#term').hidden=true;
+  else return false;
+  return true;
+}
+addEventListener('popstate',async()=>{
+  if(leaving){if(!depth()){window.close();status('Press back once more to exit');}return;}
+  if(back()) return;
+  if(await dialog('Close this app?',undefined,'Exit','Stay')){
+    for(const n of tabs.keys()) await save(n);
+    leaving=true;
+    if(depth()) history.go(-depth()); else {window.close();history.back();status('Press back once more to exit');}
+    setTimeout(()=>leaving=false,4000);
+  }else arm();
+});
+
+// Reopen the last folder and file; keep trying while the Termux server is off
+async function restore(){
+  const last=localStorage.getItem('last');
+  try{
+    await refresh();
+    if(last&&!active&&(await listAll()).includes(last)){
+      const parts=last.split('/');
+      for(let i=2;i<parts.length;i++) opened.add(parts.slice(0,i).join('/'));
+      await goto(parts.length>1?parts[0]:'');
+      await open(last);
+    }else if(!active) status('No file open');
+  }catch(e){
+    if(e.message==='Wrong token'){$('#login').hidden=false;return status(e.message);}
+    status('Waiting for server: run npm start');setTimeout(restore,3000);
+  }
+}

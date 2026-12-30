@@ -1,5 +1,5 @@
 import {basicSetup,EditorView} from 'codemirror';
-import {keymap} from '@codemirror/view';
+import {keymap,ViewPlugin,Decoration,WidgetType,MatchDecorator} from '@codemirror/view';
 import {EditorState,Prec} from '@codemirror/state';
 import {indentWithTab,indentMore,undo,redo,cursorCharLeft,cursorCharRight,cursorLineUp,cursorLineDown,cursorLineStart,cursorLineEnd} from '@codemirror/commands';
 import {snippet,acceptCompletion} from '@codemirror/autocomplete';
@@ -62,9 +62,24 @@ function position(state,name){
   const at=state.selection.main.head,line=state.doc.lineAt(at);
   $('#pos').textContent=`Ln ${line.number}, Col ${at-line.from+1}  ${ext(name).toUpperCase()}`;
 }
+const COLOR=/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})\b|(?:rgba?|hsla?)\([^)\n]*\)/gi;
+class Swatch extends WidgetType{
+  constructor(color){super();this.color=color;}
+  eq(o){return o.color===this.color;}
+  toDOM(v){const s=el('span','');s.className='swatch';s.style.background=this.color;
+    s.onpointerdown=e=>e.preventDefault();
+    s.onclick=()=>{const from=v.posAtDOM(s);openPicker({from,to:from+this.color.length});};return s;}
+  ignoreEvent(){return true;}
+}
+const colorMarks=new MatchDecorator({regexp:COLOR,decorate:(add,from,to,m)=>{if(CSS.supports('color',m[0]))add(from,from,Decoration.widget({widget:new Swatch(m[0]),side:-1}));}});
+const swatches=ViewPlugin.fromClass(class{
+  constructor(v){this.marks=colorMarks.createDeco(v);}
+  update(u){this.marks=colorMarks.updateDeco(u,this.marks);}
+},{decorations:p=>p.marks});
 const makeState=(name,doc)=>EditorState.create({doc,extensions:[
   Prec.highest(keymap.of([{key:'Tab',run:tab}])),basicSetup,keymap.of([indentWithTab]),oneDark,EditorView.lineWrapping,
   langs[ext(name)]?.()||[],
+  /^(css|html?|js|ts|svg|json)$/.test(ext(name))?swatches:[],
   EditorView.updateListener.of(u=>{if(u.selectionSet||u.docChanged)position(u.state,name);if(u.docChanged){store('draft:'+name,u.state.doc.toString());clearTimeout(timer);timer=setTimeout(()=>save(name),800);renderTabs();}})
 ]});
 const view=new EditorView({parent:$('#editor'),state:EditorState.create({extensions:[oneDark,EditorState.readOnly.of(true)]})});
@@ -270,10 +285,11 @@ addEventListener('orientationchange',()=>fullHeight=0);
 function showKeyboard(){view.contentDOM.blur();view.focus();}
 view.contentDOM.addEventListener('click',()=>{if(viewportHeight()>fullHeight*.8)showKeyboard();});
 
-const keys={'⌨':showKeyboard,Tab:()=>tab(view),Find:()=>openSearchPanel(view),Undo:()=>undo(view),Redo:()=>redo(view),'←':()=>cursorCharLeft(view),'→':()=>cursorCharRight(view),'↑':()=>cursorLineUp(view),'↓':()=>cursorLineDown(view),Home:()=>cursorLineStart(view),End:()=>cursorLineEnd(view)};
-for(const k of ['⌨','Tab','Undo','Redo','Find','!','<','>','/','{','}','(',')','[',']',';',':','"',"'",'=','_','-','+','.','#','←','→','↑','↓','Home','End']){
-  const b=el('button',k,()=>{if(!active)return;keys[k]?keys[k]():view.dispatch(view.state.replaceSelection(k));if(k!=='Find'&&k!=='⌨')view.focus();});
-  b.onpointerdown=e=>e.preventDefault();$('#keys').append(b);
+const keys={Color:()=>openPicker(),'⌨':showKeyboard,Tab:()=>tab(view),Find:()=>openSearchPanel(view),Undo:()=>undo(view),Redo:()=>redo(view),'←':()=>cursorCharLeft(view),'→':()=>cursorCharRight(view),'↑':()=>cursorLineUp(view),'↓':()=>cursorLineDown(view),Home:()=>cursorLineStart(view),End:()=>cursorLineEnd(view)};
+// Two rows filled column by column: the first four columns hold Tab, color and an arrow cluster
+for(const k of ['Tab','Color','⌨','←','↑','↓','Undo','→','Redo','Find','!','<','>','/','{','}','(',')','[',']',';',':','"',"'",'=','_','-','+','.','#','Home','End']){
+  const b=el('button',k,()=>{if(!active)return;keys[k]?keys[k]():view.dispatch(view.state.replaceSelection(k));if(k!=='Find'&&k!=='⌨'&&k!=='Color')view.focus();});
+  b.onpointerdown=e=>e.preventDefault();if(k==='Color'){b.textContent='';b.className='color';b.ariaLabel='Color picker';}$('#keys').append(b);
 }
 $('#termBtn').onclick=()=>{$('#term').hidden=!$('#term').hidden;showCwd().catch(e=>status(e.message));};
 async function runCmd(cmd,out=$('#out'),dir=''){out.textContent+=`$ ${cmd}\n`;
@@ -283,7 +299,8 @@ async function runCmd(cmd,out=$('#out'),dir=''){out.textContent+=`$ ${cmd}\n`;
   }catch(x){out.textContent+=x.message+'\n';}
   await showCwd().catch(()=>{});}
 async function showCwd(){$('#cwd').textContent=await (await api('/api/cwd')).text();}
-$('#run').onsubmit=e=>{e.preventDefault();const c=$('#cmd').value;$('#cmd').value='';if(c.trim()==='clear')$('#out').textContent='';else runCmd(c);};
+$('#run').onsubmit=e=>{e.preventDefault();const c=$('#cmd').value,t=c.trim();$('#cmd').value='';remember(t);
+  if(t==='clear')$('#out').textContent='';else if(t==='fg')guard(signal)('CONT');else if(t)runCmd(c);};
 const sh=s=>"'"+s.replaceAll("'","'\\''")+"'";
 const project=()=>proj||null;
 const w={step:0,dir:'',auth:'',token:'',name:'',email:'',repo:'',message:''};
@@ -341,7 +358,7 @@ $('#search').onclick=guard(async()=>{const s=await ask('Search all files for');i
     await open(h.file);const line=view.state.doc.line(Math.min(h.line,view.state.doc.lines));
     view.dispatch({selection:{anchor:line.from},scrollIntoView:true});view.focus();}))));
 });
-$('#stop').onclick=guard(()=>api('/api/stop'));
+
 $('#login').onsubmit=e=>{e.preventDefault();store('token',$('#tok').value.trim());location.reload();};
 if(!token) $('#login').hidden=false;
 else restore();
@@ -360,6 +377,7 @@ addEventListener('click',arm,true);
 const shown=id=>!$(id).hidden;
 function back(){
   if(shown('#dlg')) $('#dlg').firstElementChild.lastElementChild.click();
+  else if(shown('#picker')) $('#picker').hidden=true;
   else if(shown('#sheet')) $('#sheet').hidden=true;
   else if(shown('#pmenu')) $('#pmenu').hidden=true;
   else if(shown('#viewer')) $('#viewer button').click();
@@ -399,3 +417,88 @@ async function restore(){
     status('Waiting for server: run npm start');setTimeout(restore,3000);
   }
 }
+
+// Color picker: replaces the selection or the color under the cursor, otherwise inserts
+let pickRange=null, format='hex';
+function hslToRgb(h,s,l){s/=100;l/=100;const f=n=>{const k=(n+h/30)%12;return Math.round(255*(l-s*Math.min(l,1-l)*Math.max(-1,Math.min(k-3,9-k,1))));};return [f(0),f(8),f(4)];}
+function rgbToHsl(r,g,b){r/=255;g/=255;b/=255;const max=Math.max(r,g,b),min=Math.min(r,g,b),d=max-min,l=(max+min)/2;
+  const h=!d?0:max===r?((g-b)/d+6)%6:max===g?(b-r)/d+2:(r-g)/d+4;
+  return [h*60,d?d/(1-Math.abs(2*l-1))*100:0,l*100];}
+function colorText(){
+  const h=+$('#cH').value,s=+$('#cS').value,l=+$('#cL').value,a=Math.round($('#cA').value)/100,rgb=hslToRgb(h,s,l);
+  if(format==='rgba') return `rgba(${rgb.join(', ')}, ${a})`;
+  if(format==='hsl') {const [H,S,L]=[h,s,l].map(Math.round);return a<1?`hsla(${H}, ${S}%, ${L}%, ${a})`:`hsl(${H}, ${S}%, ${L}%)`;}
+  return '#'+[...rgb,...(a<1?[Math.round(a*255)]:[])].map(n=>n.toString(16).padStart(2,'0')).join('');
+}
+function drawColor(){const t=colorText();$('#chip').style.background=t;$('#cOut').textContent=t;
+  for(const b of $('#formats').children)b.classList.toggle('on',b.dataset.f===format);}
+function colorAtCursor(){
+  const {from,to,head}=view.state.selection.main;if(from!==to)return {from,to};
+  const line=view.state.doc.lineAt(head);
+  for(const m of line.text.matchAll(COLOR)){const a=line.from+m.index,b=a+m[0].length;if(head>=a&&head<=b)return {from:a,to:b};}
+  return {from:head,to:head};
+}
+function openPicker(range){
+  if(!active)return;
+  pickRange=range||colorAtCursor();
+  const old=view.state.sliceDoc(pickRange.from,pickRange.to).trim(),known=CSS.supports('color',old);
+  const chip=$('#chip');chip.style.color=known?old:'#39ff88';$('#picker').hidden=false;
+  const [r,g,b,a=1]=(getComputedStyle(chip).color.match(/[\d.]+/g)||[57,255,136]).map(Number),[h,s,l]=rgbToHsl(r,g,b);
+  $('#cH').value=h;$('#cS').value=s;$('#cL').value=l;$('#cA').value=Math.round(a*100);
+  if(known)format=old.startsWith('rgb')?'rgba':old.startsWith('hsl')?'hsl':old.startsWith('#')?'hex':format;
+  view.contentDOM.blur();drawColor();
+}
+for(const id of ['cH','cS','cL','cA'])$('#'+id).oninput=drawColor;
+for(const b of $('#formats').children)b.onclick=()=>{format=b.dataset.f;drawColor();};
+$('#cCancel').onclick=()=>$('#picker').hidden=true;
+$('#cOk').onclick=()=>{const insert=colorText();$('#picker').hidden=true;
+  view.dispatch({changes:{...pickRange,insert},selection:{anchor:pickRange.from+insert.length}});view.focus();};
+
+// Terminal keys: command history, completion and toggle modifiers
+const cmd=$('#cmd'),mods={Ctrl:false,Alt:false},modButtons={};
+let past=[];try{past=JSON.parse(localStorage.getItem('history'))||[]}catch{}
+let at=past.length,before='';
+function remember(c){if(c&&past.at(-1)!==c){past=[...past,c].slice(-100);store('history',JSON.stringify(past));}at=past.length;}
+function setMod(name,on){mods[name]=on;modButtons[name].classList.toggle('on',on);modButtons[name].setAttribute('aria-pressed',on);}
+const print=t=>{const o=$('#out');o.textContent+=t+'\n';o.scrollTop=o.scrollHeight;};
+async function signal(s){const sent=await (await api('/api/signal?s='+s)).text()==='sent';
+  if(s==='INT'){print('^C');if(!sent)cmd.value='';}
+  else if(s==='STOP')print(sent?'^Z  paused (type fg to resume)':'No process is running');
+  else if(!sent)print('No paused process');}
+const move=p=>cmd.setSelectionRange(p,p);
+function word(dir){const v=cmd.value,p=cmd.selectionStart;
+  return move(dir<0?v.slice(0,p).replace(/\S+\s*$/,'').length:p+v.slice(p).match(/^\s*\S*/)[0].length);}
+async function complete(){
+  const p=cmd.selectionStart,left=cmd.value.slice(0,p),w=left.match(/\S*$/)[0];
+  const found=await (await api('/api/complete?w='+encodeURIComponent(w))).json();if(!found.length)return;
+  let common=found[0];for(const f of found)while(!f.startsWith(common))common=common.slice(0,-1);
+  if(common.length>w.length)cmd.setRangeText(common.slice(w.length),p,p,'end');
+  else if(found.length>1)print(found.join('  '));
+}
+function terminalKey(key){
+  const {Ctrl,Alt}=mods,k=key.toLowerCase();setMod('Ctrl',false);setMod('Alt',false);
+  if(Ctrl){
+    if(k==='c')guard(signal)('INT');else if(k==='z')guard(signal)('STOP');else if(k==='l')$('#out').textContent='';
+    else if(k==='u')cmd.value='';else if(k==='a')move(0);else if(k==='e')move(cmd.value.length);
+    else if(k==='←')word(-1);else if(k==='→')word(1);
+    return;
+  }
+  if(Alt){
+    if(k==='b'||k==='←')word(-1);else if(k==='f'||k==='→')word(1);
+    else if(k==='.')cmd.setRangeText((past.at(-1)||'').split(' ').pop(),cmd.selectionStart,cmd.selectionEnd,'end');
+    return;
+  }
+  if(key==='↑'||key==='↓'){at=Math.max(0,Math.min(past.length,at+(key==='↑'?-1:1)));cmd.value=past[at]||'';move(cmd.value.length);}
+  else if(key==='←')move(Math.max(0,cmd.selectionStart-1));else if(key==='→')move(Math.min(cmd.value.length,cmd.selectionEnd+1));
+  else if(key==='Tab')guard(complete)();else if(key==='Esc')cmd.value='';
+}
+for(const k of ['Esc','Tab','↑','Alt','Ctrl','←','↓','→']){
+  const b=el('button',k,()=>{cmd.focus();if(k in mods)setMod(k,!mods[k]);else terminalKey(k);});
+  b.type='button';b.onpointerdown=e=>e.preventDefault();if(k in mods)modButtons[k]=b;$('#tkeys').append(b);
+}
+// Android keyboards do not report letters on keydown, so read the typed character and undo it
+cmd.addEventListener('beforeinput',()=>before={v:cmd.value,p:cmd.selectionStart});
+cmd.addEventListener('input',e=>{
+  if(!(mods.Ctrl||mods.Alt)||!e.data||!before)return;
+  const key=e.data.slice(-1);cmd.value=before.v;move(before.p);terminalKey(key);
+});

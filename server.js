@@ -122,6 +122,18 @@ http.createServer(async(req,res)=>{
         if(fs.existsSync(f)&&!(Date.now()-last.get(f)<300000)){fs.copyFileSync(f,keepPath('backup',f));last.set(f,Date.now());}fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f+'.tmp',t);fs.renameSync(f+'.tmp',f);res.setHeader('x-mtime',stamp(f));return res.end('Saved');}
       if(req.method==='DELETE'){fs.renameSync(f,keepPath('trash',f));return res.end('Deleted');}
     }
+    if(u.pathname==='/api/signal'){
+      const s=u.searchParams.get('s'),c=child;
+      if(!c||!['INT','STOP','CONT'].includes(s))return res.end('none');
+      process.kill(-c.pid,'SIG'+s);
+      if(s==='INT'){process.kill(-c.pid,'SIGCONT');setTimeout(()=>{if(child===c)kill()},2000);}
+      return res.end('sent');
+    }
+    if(u.pathname==='/api/complete'){
+      const word=u.searchParams.get('w')||'',cut=word.lastIndexOf('/')+1,head=word.slice(0,cut),tail=word.slice(cut);
+      let list=[];try{list=fs.readdirSync(path.resolve(cwd||ROOT,head||'.'),{withFileTypes:true}).filter(e=>e.name.startsWith(tail)&&(tail.startsWith('.')||!e.name.startsWith('.'))).map(e=>head+e.name+(e.isDirectory()?'/':''));}catch{}
+      return res.end(JSON.stringify(list.slice(0,100)));
+    }
     if(u.pathname==='/api/stop'){kill();return res.end('Stopped');}
     if(u.pathname==='/api/run'&&req.method==='POST'){
       const cmd=await body(req);
@@ -138,4 +150,50 @@ http.createServer(async(req,res)=>{
     }
     res.writeHead(404);res.end('Not found');
   }catch(e){res.writeHead(400);res.end(e.message);}
-}).listen(PORT,'127.0.0.1',()=>console.log(`E EDITOR: http://127.0.0.1:${PORT}\nToken: ${TOKEN}\nProjects: ${ROOT}`));
+}).listen(PORT,'127.0.0.1',banner);
+
+// Startup screen: gradient logo, boot log, info box and live uptime
+async function banner(){
+  const readyIn=process.uptime().toFixed(1)+'s';
+  const tty=process.stdout.isTTY, sleep=ms=>tty?new Promise(r=>setTimeout(r,ms)):null, c=(n,s)=>tty?`\x1b[${n}m${s}\x1b[0m`:s;
+  const width=Math.max(30,Math.min(process.stdout.columns||44,46));
+  const stops=[[34,211,238],[99,102,241],[217,70,239],[57,255,136]];
+  const grad=s=>[...s].map((ch,i)=>{const x=i/Math.max(1,s.length-1)*(stops.length-1),k=Math.min(stops.length-2,Math.floor(x));
+    return ch===' '?ch:c(`38;2;${stops[k].map((v,j)=>Math.round(v+(stops[k+1][j]-v)*(x-k))).join(';')}`,ch)}).join('');
+  const font={E:['████','█   ','███ ','█   ','████'],D:['███ ','█  █','█  █','█  █','███ '],I:['████',' ██ ',' ██ ',' ██ ','████'],
+    T:['████',' ██ ',' ██ ',' ██ ',' ██ '],O:['▄██▄','█  █','█  █','█  █','▀██▀'],R:['███ ','█  █','███ ','█ █ ','█  █'],' ':['  ','  ','  ','  ','  ']};
+  console.log();
+  if(width>=37) for(let r=0;r<5;r++){console.log(grad([...'E EDITOR'].map(l=>font[l][r]).join(' ')));await sleep(90);}
+  else console.log(grad('E EDITOR'));
+  const by='── E N A I P O S H A ──';
+  console.log(c(90,' '.repeat(Math.max(0,(Math.min(width,39)-by.length)>>1))+by)+'\n');
+  const time=()=>c(90,new Date().toTimeString().slice(0,8));
+  const step=async(text,value,delay)=>{await sleep(delay);console.log(`${time()} ${c(32,'✔')} ${text} ${c(36,value)}`);};
+  await step('Node.js',process.version,500);
+  await step('Process ID',process.pid,300);
+  await step('Editor port',PORT,700);
+  await step('Preview port',PORT+1,400);
+  await step('Server ready in',readyIn,900);
+  console.log();
+  const size=width-12;
+  for(let p=0;tty&&p<100;p=Math.min(100,p+2+Math.floor(Math.random()*5))){
+    const n=Math.round(size*p/100);
+    process.stdout.write(`\r${grad('█'.repeat(size).slice(0,n))}${c(90,'░'.repeat(size-n))} ${c(97,String(p).padStart(3)+'%')}  `);
+    await sleep(p>70&&p<85?160:55);
+  }
+  console.log(`${tty?'\r':''}${grad('█'.repeat(size))} ${c('1;32','100% ✔')}\n`);
+  await sleep(400);
+  const edge=(a,title,b)=>grad(a+'─'+title+'─'.repeat(Math.max(0,width-title.length-3))+b);
+  const row=text=>console.log(`${c(36,'│')} ${text}`);
+  console.log(edge('╭',' SERVER INFORMATION ','╮'));
+  row(`${c(36,'Localhost link:')} ${c('4;97',`http://127.0.0.1:${PORT}`)}`);
+  row(c(33,'Token:'));
+  row(c(97,TOKEN));
+  row(`${c(35,'Description:')}    Code Beyond Boundaries`);
+  row(`${c(35,'Projects:')}       ${ROOT.replace(process.env.HOME,'~')}`);
+  console.log(edge('╰','','╯'));
+  const status=()=>`${c('1;32','● RUNNING')}   ${c(90,'Uptime:')} ${c(97,new Date(process.uptime()*1000).toISOString().slice(11,19))}`;
+  if(!tty)return console.log(status());
+  process.stdout.write(status());
+  setInterval(()=>process.stdout.write('\r'+status()),1000);
+}
